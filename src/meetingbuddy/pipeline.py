@@ -5,6 +5,8 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from threading import Event
+from typing import Callable
 
 from dotenv import load_dotenv
 
@@ -70,7 +72,17 @@ def _write_speaker_profiles(profiles: list[dict[str, object]], output_path: Path
     output_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def run_session(config: SessionConfig) -> Path:
+def run_session(
+    config: SessionConfig,
+    stop_event: Event | None = None,
+    log_func: Callable[[str], None] | None = None,
+) -> Path:
+    def log(message: str) -> None:
+        if log_func is not None:
+            log_func(message)
+        else:
+            print(message, flush=True)
+
     load_dotenv()
     client = build_openai_client()
 
@@ -103,8 +115,8 @@ def run_session(config: SessionConfig) -> Path:
         language=config.language,
     )
 
-    print("Session directory:", session_dir)
-    print("Press Ctrl+C to stop recording and generate outputs.")
+    log(f"Session directory: {session_dir}")
+    log("Press Ctrl+C to stop recording and generate outputs.")
     mic_recorder.start()
     remote_recorder.start()
 
@@ -131,24 +143,27 @@ def run_session(config: SessionConfig) -> Path:
                 if entry:
                     entries.append(entry)
                     _append_live_entry(entry, transcript_jsonl, transcript_md)
-                    print(f"[{entry.timestamp.strftime('%H:%M:%S')}] {source_label}: {entry.text}", flush=True)
+                    log(f"[{entry.timestamp.strftime('%H:%M:%S')}] {source_label}: {entry.text}")
             except Exception as exc:  # noqa: BLE001
                 count = failed_attempts.get(segment, 0) + 1
                 failed_attempts[segment] = count
                 if _is_incomplete_audio_error(exc) and count < 10:
-                    print(f"Transcribe retry for {segment.name} ({count}/10): {exc}", flush=True)
+                    log(f"Transcribe retry for {segment.name} ({count}/10): {exc}")
                     continue
-                print(f"Transcribe failed for {segment.name} ({count}/3): {exc}", flush=True)
+                log(f"Transcribe failed for {segment.name} ({count}/3): {exc}")
                 if count >= 3:
                     processed.add(segment)
 
     try:
         while True:
+            if stop_event is not None and stop_event.is_set():
+                log("Stop signal received.")
+                break
             handle_directory("ME", mic_dir, include_latest=False)
             handle_directory("THEM", remote_dir, include_latest=False)
             time.sleep(1)
     except KeyboardInterrupt:
-        print("\nStopping recorders...")
+        log("Stopping recorders...")
     finally:
         mic_recorder.stop()
         remote_recorder.stop()
@@ -162,14 +177,13 @@ def run_session(config: SessionConfig) -> Path:
     final_entries = sort_entries(entries)
     unique_sources = sorted({entry.source for entry in final_entries})
     if len(unique_sources) == 1 and final_entries:
-        print(
+        log(
             f"Warning: only one source detected in transcript ({unique_sources[0]}). "
             "Check remote audio routing if you expect both sides.",
-            flush=True,
         )
 
     if config.write_diarization and final_entries:
-        print(f"Running speaker attribution mode: {config.speaker_mode}")
+        log(f"Running speaker attribution mode: {config.speaker_mode}")
         if config.speaker_mode == "track":
             diarized_entries, profiles = attribute_by_track(final_entries, split_turns=False)
         else:
@@ -178,17 +192,17 @@ def run_session(config: SessionConfig) -> Path:
         if diarized_entries:
             final_entries = diarized_entries
             _write_speaker_profiles(profiles, speakers_json)
-            print(f"Speaker profiles written: {speakers_json}")
+            log(f"Speaker profiles written: {speakers_json}")
         else:
-            print("Diarization returned empty result, keep raw transcript.")
+            log("Diarization returned empty result, keep raw transcript.")
 
     _write_final_jsonl(final_entries, transcript_jsonl)
     _write_final_transcript(final_entries, transcript_md)
-    print(f"Transcript written: {transcript_md}")
+    log(f"Transcript written: {transcript_md}")
 
     if config.write_summary:
         summary = generate_summary(client=client, model=config.summary_model, entries=final_entries)
         summary_md.write_text(summary + "\n", encoding="utf-8")
-        print(f"Summary written: {summary_md}")
+        log(f"Summary written: {summary_md}")
 
     return session_dir
