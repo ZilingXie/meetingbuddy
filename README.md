@@ -13,6 +13,7 @@ MeetingBuddy records your local microphone and remote meeting audio on macOS, tr
 - Desktop GUI app with:
   - saved OpenAI key
   - mic track selection
+  - call language selection (`auto`, `zh`, `en`, ...)
   - output folder selection
   - speaker mode selection
   - start/stop controls

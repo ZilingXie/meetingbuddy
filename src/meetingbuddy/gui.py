@@ -20,6 +20,7 @@ except Exception as exc:  # noqa: BLE001
 
 CONFIG_PATH = Path.home() / ".meetingbuddy" / "gui_config.json"
 REMOTE_NAME_HINTS = ("blackhole", "teams", "loopback", "soundflower", "zoom")
+LANGUAGE_OPTIONS = ("zh", "en", "ja", "ko", "fr", "de", "es", "auto")
 
 
 def _load_config() -> dict[str, str]:
@@ -62,6 +63,13 @@ def _pick_remote_index(devices: list[tuple[int, str]], mic_index: int) -> int:
     return mic_index
 
 
+def _normalize_language(value: str) -> str | None:
+    cleaned = value.strip().lower()
+    if cleaned in {"", "auto", "auto-detect", "自动"}:
+        return None
+    return cleaned
+
+
 class MeetingBuddyApp:
     def __init__(self, root: tk.Tk) -> None:
         load_dotenv()
@@ -80,11 +88,13 @@ class MeetingBuddyApp:
             "storage_dir",
             os.getenv("MEETING_STORAGE_DIR", str(Path.cwd() / "meetings")),
         )
+        default_language = defaults.get("meeting_language", os.getenv("MEETING_LANGUAGE", "zh"))
         default_mode = defaults.get("speaker_mode", os.getenv("MEETING_SPEAKER_MODE", "track"))
         default_mic = defaults.get("mic_device", "")
 
         self.openai_key_var = tk.StringVar(value=default_key)
         self.storage_dir_var = tk.StringVar(value=default_storage)
+        self.language_var = tk.StringVar(value=default_language.strip() or "zh")
         self.speaker_mode_var = tk.StringVar(value=default_mode if default_mode in {"track", "llm"} else "track")
         self.mic_device_var = tk.StringVar(value=default_mic)
         self.status_var = tk.StringVar(value="Ready")
@@ -122,6 +132,16 @@ class MeetingBuddyApp:
             width=20,
         )
         mode_combo.grid(row=3, column=1, sticky=W, pady=6)
+
+        ttk.Label(form, text="通话语言").grid(row=4, column=0, sticky=W, padx=(0, 8), pady=6)
+        self.language_combo = ttk.Combobox(
+            form,
+            textvariable=self.language_var,
+            values=LANGUAGE_OPTIONS,
+            state="normal",
+            width=20,
+        )
+        self.language_combo.grid(row=4, column=1, sticky=W, pady=6)
 
         btn_row = ttk.Frame(content)
         btn_row.pack(fill=X, pady=(10, 8))
@@ -188,6 +208,7 @@ class MeetingBuddyApp:
             "mic_device": self.mic_device_var.get().strip(),
             "storage_dir": self.storage_dir_var.get().strip(),
             "speaker_mode": self.speaker_mode_var.get().strip(),
+            "meeting_language": self.language_var.get().strip(),
         }
         _save_config(payload)
         self._append_log(f"配置已保存到: {CONFIG_PATH}")
@@ -198,12 +219,15 @@ class MeetingBuddyApp:
         self.stop_button.configure(state="normal" if running else "disabled")
         self.save_button.configure(state="disabled" if running else "normal")
         self.mic_combo.configure(state="disabled" if running else "readonly")
+        self.language_combo.configure(state="disabled" if running else "normal")
 
     def _start_session(self) -> None:
         key = self.openai_key_var.get().strip()
         mic_value = self.mic_device_var.get().strip()
         storage_dir = self.storage_dir_var.get().strip()
+        language_value = self.language_var.get().strip()
         speaker_mode = self.speaker_mode_var.get().strip()
+        language = _normalize_language(language_value)
 
         if not key:
             messagebox.showerror("配置错误", "请填写 OpenAI Key。")
@@ -237,9 +261,14 @@ class MeetingBuddyApp:
         os.environ["OPENAI_API_KEY"] = key
         os.environ["MEETING_STORAGE_DIR"] = str(storage_root)
         os.environ["MEETING_SPEAKER_MODE"] = speaker_mode
+        if language is None:
+            os.environ.pop("MEETING_LANGUAGE", None)
+        else:
+            os.environ["MEETING_LANGUAGE"] = language
 
         self._save_settings()
         self._append_log(f"选择的麦克风: {mic_value}")
+        self._append_log(f"通话语言: {language if language is not None else 'auto'}")
         remote_name = next((name for idx, name in self.devices if idx == remote_index), "Unknown")
         self._append_log(f"自动选择远端音轨: [{remote_index}] {remote_name}")
 
@@ -248,7 +277,7 @@ class MeetingBuddyApp:
             remote_index=remote_index,
             segment_seconds=8,
             stable_seconds=2.0,
-            language=os.getenv("MEETING_LANGUAGE", "zh"),
+            language=language,
             transcribe_model="whisper-1",
             diarization_model="gpt-4.1-mini",
             speaker_mode=speaker_mode,
